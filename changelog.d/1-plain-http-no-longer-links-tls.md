@@ -11,5 +11,5 @@
   `https:` request without a `node:https` import now fails as a request
   error instead of silently pulling rustls in. Also adds the Step-2 design
   for native OS TLS backends (`docs/native-os-tls-design.md`): Security
- .framework, Schannel and system OpenSSL with a rustls fallback for
+  Framework, Schannel and system OpenSSL with a rustls fallback for
   Android and static builds, following nyquest's model.
