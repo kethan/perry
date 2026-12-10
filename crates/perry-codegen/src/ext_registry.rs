@@ -118,6 +118,12 @@ const FFI_REGISTRY: &[(&str, OwnerKind)] = &[
     // or bound export installs its provider's value-form dispatcher.
     ("js_ext_net_nm_install",                       OwnerKind::WellKnown("net")),
     ("js_ext_http_nm_install",                      OwnerKind::WellKnown("http")),
+    // The https / http2 namespace hooks publish their family's TLS dispatch
+    // surface before chaining to `js_ext_http_nm_install` (TLS decoupling:
+    // a plain `node:http` program emits only the http hook and never takes
+    // an address in the TLS surfaces).
+    ("js_ext_https_nm_install",                     OwnerKind::WellKnown("https")),
+    ("js_ext_http2_nm_install",                     OwnerKind::WellKnown("http2")),
     ("js_ext_zlib_nm_install",                      OwnerKind::WellKnown("zlib")),
     // ── #835: Web Streams ────────────────────────────────────────────
     // `perry-stdlib::streams` owns the only implementation. Codegen-emitted
@@ -1063,8 +1069,11 @@ mod tests {
             ("net", "net"),
             ("node:net", "net"),
             ("http", "http"),
-            ("node:https", "http"),
-            ("http2", "http"),
+            // https / http2 emit their own family hooks (which publish the
+            // TLS dispatch surface before chaining); each hook is owned by
+            // its module in the registry.
+            ("node:https", "https"),
+            ("http2", "http2"),
         ] {
             let symbol = routed
                 .install_symbol(module)

@@ -68,9 +68,42 @@ pub(super) fn identity(options: &TlsOptions) -> u64 {
     hasher.finish()
 }
 
+/// The client-TLS plan slot (TLS decoupling): the shared HTTP client pump
+/// ([`prepare`](super::prepare)) runs for every program whose value-form
+/// dispatcher is linked — including plain `node:http` servers — so its call
+/// into this module's rustls configuration builder goes through this slot.
+/// Published by [`register_client_tls`], which `node:https`'s install hook
+/// (`js_ext_https_nm_install`) calls; an empty slot means the program never
+/// imported `node:https`, and an `https:` request without it fails as a
+/// request error rather than pulling rustls into the link.
+static PLAN: OnceLock<fn(&TlsOptions, &str) -> Result<TlsPlan, String>> = OnceLock::new();
+
+/// Publish the real plan builder (and the ext-net installer it feeds) —
+/// called only from the `node:https` install hook.
+pub(crate) fn register_client_tls() {
+    let _ = PLAN.set(build_plan);
+    perry_ext_net::native_transport::register_client_tls_install();
+}
+
+/// The TLS plan for `options` — reads the slot; see [`PLAN`] for why this
+/// is not a direct call.
+pub(crate) fn plan(options: &TlsOptions, url_host: &str) -> Result<TlsPlan, String> {
+    // Unit tests exercise the https client without an install hook; the
+    // prebuilt archives that ship are never built with `test`.
+    #[cfg(test)]
+    return build_plan(options, url_host);
+    #[cfg(not(test))]
+    PLAN.get().copied().unwrap_or(plan_unavailable)(options, url_host)
+}
+
+#[cfg(not(test))]
+fn plan_unavailable(_: &TlsOptions, _: &str) -> Result<TlsPlan, String> {
+    Err("client TLS is unavailable: this program did not import node:https".to_string())
+}
+
 /// Build (or fetch) the config for `options` and pair it with the name the
 /// handshake verifies and, unless suppressed, sends as SNI.
-pub(crate) fn plan(options: &TlsOptions, url_host: &str) -> Result<TlsPlan, String> {
+fn build_plan(options: &TlsOptions, url_host: &str) -> Result<TlsPlan, String> {
     let key = identity(options);
     let cached = configs()
         .lock()

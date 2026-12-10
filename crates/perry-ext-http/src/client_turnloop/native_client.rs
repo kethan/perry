@@ -339,6 +339,12 @@ fn run(socket: &RootedSocket, effects: Vec<Effect>) {
                 }
             }
             Effect::InstallTls(plan) => {
+                // The install goes through ext-net's slot (see
+                // `native_transport::install_client_tls`); unit tests never
+                // run the `node:https` install hook, so publish the real
+                // installer here under `test` only.
+                #[cfg(test)]
+                perry_ext_net::native_transport::register_client_tls_install();
                 let scope = TransientRootScope::enter();
                 let callback = scope.root_addr(perry_ffi::alloc_closure(
                     perry_ffi::js_function_info!(handshaken, 0; with_flags(perry_ffi::FN_BUILTIN)),

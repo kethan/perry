@@ -43,6 +43,34 @@ pub unsafe extern "C" fn js_ext_http_nm_install() {
     }
 }
 
+/// `node:https`'s install hook. It publishes the https dispatch surface
+/// (the slots `js_ext_http_native_dispatch`'s https arms read) *before*
+/// chaining to the shared http install. Only a program importing
+/// `node:https` emits a call to this symbol, so only such a program takes
+/// the addresses of the https entry points — and a https import means the
+/// TLS stack is wanted. Plain `node:http` programs keep calling
+/// `js_ext_http_nm_install` directly and never resolve this body.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js_ext_https_nm_install() {
+    unsafe {
+        super::https_server::register_https_dispatch();
+        // Client half: the shared client pump's TLS plan/installer slots
+        // (see `client_turnloop::tls` and `native_transport`).
+        crate::client_turnloop::tls::register_client_tls();
+        js_ext_http_nm_install();
+    }
+}
+
+/// `node:http2`'s install hook — the same contract as
+/// [`js_ext_https_nm_install`], for the HTTP/2 surface.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js_ext_http2_nm_install() {
+    unsafe {
+        super::http2_server::register_http2_dispatch();
+        js_ext_http_nm_install();
+    }
+}
+
 /// The caller's argument buffer. Slots are re-read at each use rather than
 /// borrowed as a slice: the factories below can collect, and a moving
 /// collection rewrites rooted slots in place.
@@ -90,11 +118,16 @@ unsafe fn client_overload(module: &str, method: &str, args: Args) -> i64 {
             );
         }
         let array = array.get();
+        // https arms read the `dispatch_hooks` slot instead of naming the
+        // https client entry points directly — same TLS-decoupling rule as
+        // `create_server` below; the slot is published by the `node:https`
+        // install hook, which is the only way this arm is reachable with
+        // `module == "https"`.
         match (module, method) {
             ("http", "get") => crate::js_http_get_overload(array),
             ("http", "request") => crate::js_http_request_overload(array),
-            ("https", "get") => crate::js_https_get_overload(array),
-            _ => crate::js_https_request_overload(array),
+            ("https", "get") => (crate::server::dispatch_hooks::https().client_get)(array),
+            _ => (crate::server::dispatch_hooks::https().client_request)(array),
         }
     }
 }
@@ -113,12 +146,18 @@ unsafe fn create_server(module: &str, method: &str, args: Args) -> i64 {
             }
         }
         let handler = handle_value(handler_ptr);
+        // Routed through the `dispatch_hooks` slots, not called directly:
+        // a direct edge from this dispatcher (linked for every http-family
+        // import) into the https / http2 creates would anchor the TLS stack
+        // in plain `node:http` binaries too. The slots are published by the
+        // family install hooks, and only a `node:https` / `node:http2`
+        // import reaches these arms.
         match module {
-            "https" => super::js_node_https_create_server(options, handler_ptr),
+            "https" => (crate::server::dispatch_hooks::https().create)(options, handler_ptr),
             "http2" if method == "createSecureServer" => {
-                super::js_node_http2_create_secure_server(options, handler_ptr)
+                (crate::server::dispatch_hooks::h2().create_secure)(options, handler_ptr)
             }
-            "http2" => super::js_node_http2_create_server(options, handler),
+            "http2" => (crate::server::dispatch_hooks::h2().create_plain)(options, handler),
             _ => 0,
         }
     }
@@ -210,7 +249,7 @@ pub unsafe extern "C" fn js_ext_http_native_dispatch(
             }
             ("http" | "https", "get" | "request") => client_overload(module, method, args),
             ("http", "Agent") => crate::js_http_agent_new(arg(0)),
-            ("https", "Agent") => crate::js_https_agent_new(arg(0)),
+            ("https", "Agent") => (crate::server::dispatch_hooks::https().agent_new)(arg(0)),
             ("http", "ClientRequest") => crate::js_http_client_request_standalone_new(arg(0)),
             ("https" | "http2", _) => create_server(module, method, args),
             _ => 0,

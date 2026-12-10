@@ -289,9 +289,20 @@ pub fn listen_tcp(
     backlog: u32,
     reuse_port: bool,
     no_delay: bool,
-    tls_config: Option<std::sync::Arc<rustls::ServerConfig>>,
+    tls_config: Option<std::sync::Arc<dyn crate::TlsAcceptor>>,
 ) -> Result<tl::Endpoint, tl::NetError> {
     crate::payload_server::listen_tcp(owner, host, port, backlog, reuse_port, no_delay, tls_config)
+}
+
+/// Erase a concrete rustls server config into the acceptor the shared listen
+/// path stores. Only TLS surfaces call this (https.createServer's bind, the
+/// HTTP2-secure bind), so a program that never listens with TLS never
+/// references `ServerTls`, its vtable, or anything behind them — the point of
+/// the erased `listen_tcp` parameter.
+pub fn server_tls_acceptor(
+    config: std::sync::Arc<rustls::ServerConfig>,
+) -> std::sync::Arc<dyn crate::TlsAcceptor> {
+    std::sync::Arc::new(crate::payload_tls::ServerTls(config))
 }
 pub fn socket_link(owner: f64) -> Result<OwnerLink, PayloadMiss> {
     socket::transport_link(owner)
@@ -662,7 +673,7 @@ pub struct ClientTlsMetadata {
     pub certificate_pem: Vec<u8>,
 }
 
-pub fn install_client_tls(
+fn build_client_tls_install(
     owner: f64,
     config: std::sync::Arc<rustls::ClientConfig>,
     server_name: rustls::pki_types::ServerName<'static>,
@@ -676,6 +687,45 @@ pub fn install_client_tls(
         metadata.verify,
         crate::TlsClientConfigData::for_cached_config(metadata.ca, metadata.certificate_pem),
     )
+}
+
+/// The client-TLS install slot (TLS decoupling, the client-side mirror of
+/// `payload_transport::TlsAcceptor`): the shared HTTP client pump calls
+/// [`install_client_tls`], which reads this slot, so a plain `node:http`
+/// program whose value-form dispatcher reaches the pump links no rustls
+/// until `node:https` registers the real installer. Empty slot = this
+/// program cannot do client TLS, and the pump reports that as a request
+/// error instead of a missing symbol.
+static CLIENT_TLS_INSTALL: std::sync::OnceLock<
+    fn(
+        f64,
+        std::sync::Arc<rustls::ClientConfig>,
+        rustls::pki_types::ServerName<'static>,
+        ClientTlsMetadata,
+    ) -> Result<(), String>,
+> = std::sync::OnceLock::new();
+
+/// Publish the real installer — called from `node:https`'s install hook
+/// (`js_ext_https_nm_install` in perry-ext-http), the only path that
+/// implies client TLS is wanted.
+pub fn register_client_tls_install() {
+    let _ = CLIENT_TLS_INSTALL.set(build_client_tls_install);
+}
+
+/// Install client TLS through the slot; `Err` when this program never
+/// imported `node:https`.
+pub fn install_client_tls(
+    owner: f64,
+    config: std::sync::Arc<rustls::ClientConfig>,
+    server_name: rustls::pki_types::ServerName<'static>,
+    metadata: ClientTlsMetadata,
+) -> Result<(), String> {
+    match CLIENT_TLS_INSTALL.get() {
+        Some(install) => install(owner, config, server_name, metadata),
+        None => Err(
+            "client TLS is unavailable: this program did not import node:https".to_string(),
+        ),
+    }
 }
 pub fn tls_installed(owner: f64) -> bool {
     socket::transport_link(owner).is_ok_and(crate::payload_tls::installed)

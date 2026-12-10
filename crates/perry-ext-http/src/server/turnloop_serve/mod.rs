@@ -301,7 +301,10 @@ pub(crate) fn listen(
     host: &str,
     port: u16,
     backlog: u32,
-    tls: Option<std::sync::Arc<rustls::ServerConfig>>,
+    // Erased acceptor: the plain `node:http` path passes `None` and never
+    // names a rustls type, so the bind keeps no TLS edge (see
+    // `perry_ext_net::server_tls_acceptor`).
+    tls: Option<std::sync::Arc<dyn perry_ext_net::TlsAcceptor>>,
     reuse_port: bool,
     no_delay: bool,
     idle_close_ms: u64,

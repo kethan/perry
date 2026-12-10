@@ -1,6 +1,6 @@
 //! Linker-retention anchors for perry-ext-http server module's `#[unsafe(no_mangle)]` FFI
 //! symbols. Split out of lib.rs (#4975) to stay under the 2000-line CI cap;
-//! see the `#[used] FORCE_LINK_HTTP_SERVER` table below for the mechanism.
+//! see the `FORCE_LINK_*` tables below for the mechanism.
 
 // #1652: force the linker to retain perry-ext-http server module's `#[unsafe(no_mangle)]`
 // FFI symbols. The server functions are referenced only by codegen-generated callsites
@@ -17,7 +17,21 @@
 // not match the real definitions — the linker keys off the `#[unsafe(no_mangle)]`
 // symbol name alone.
 //
-// `cfg(not(test))`: the anchor must NOT fire in `cargo test -p perry-ext-http`.
+// # Per-surface tables (TLS decoupling)
+//
+// One table mixing http, https and http2 symbols anchored the TLS surfaces
+// from the plain one: whichever program pulled any anchored symbol also
+// resolved the table's references to `js_node_https_create_server` /
+// `js_node_http2_*`, and through them `server::tls` — rustls + ring, ~1 MB —
+// into every binary linking this archive, TLS server or not. The tables are
+// now split per surface: the http table references only http symbols, so a
+// plain `node:http` program anchors no TLS entry point, and the https /
+// http2 tables are each anchored only alongside their own surface (a TLS
+// program's codegen references keep those symbols alive directly). Keep the
+// surfaces in separate tables — folding a https/http2 symbol back into the
+// http table reintroduces the TLS world into every server binary.
+//
+// `cfg(not(test))`: the anchors must NOT fire in `cargo test -p perry-ext-http`.
 // Forcing the server functions into the unit-test binary drags in their
 // transitive `perry_ffi_spawn_blocking*` references, which only the host
 // (perry-stdlib) provides at the final perry-compile link — the test binary
@@ -27,7 +41,7 @@
 // gating on `test` is sufficient.
 #[cfg(not(test))]
 #[allow(clashing_extern_declarations)]
-mod force_link_http_server {
+mod force_link_symbols {
     unsafe extern "C" {
         // http server + IncomingMessage + ServerResponse entry points.
         pub fn js_node_http_create_server();
@@ -153,14 +167,15 @@ mod force_link_http_server {
     }
 }
 
-/// `#[used]` anchor table referencing every server FFI entry point so the
-/// linker keeps them in `libperry_ext_http.a`. See the module above (#1652).
-/// Gated with the module on `not(test)` so the unit-test binary doesn't drag
-/// in the server's host-provided `perry_ffi_*` symbols.
+/// `#[used]` anchor table for the plain `node:http` surface (server +
+/// IncomingMessage + ServerResponse). See the module above (#1652).
+/// Deliberately contains no https / http2 symbol: a reference from this
+/// table to `js_node_https_create_server` would anchor the TLS stack in
+/// every program that links the archive for `node:http` alone.
 #[cfg(not(test))]
 #[used]
 static FORCE_LINK_HTTP_SERVER: &[unsafe extern "C" fn()] = {
-    use force_link_http_server::*;
+    use force_link_symbols::*;
     &[
         js_node_http_create_server,
         js_node_http_create_server_with_options,
@@ -247,6 +262,18 @@ static FORCE_LINK_HTTP_SERVER: &[unsafe extern "C" fn()] = {
         js_node_http_im_destroy,
         js_node_http_im_destroyed,
         js_node_http_im_set_timeout,
+    ]
+};
+
+/// `#[used]` anchor table for the `node:https` surface. Its references stay
+/// out of `FORCE_LINK_HTTP_SERVER` so a plain `node:http` link never resolves
+/// them — resolving `js_node_https_create_server` pulls `https_server` →
+/// `server::tls` → rustls/ring into the binary (see the module header).
+#[cfg(not(test))]
+#[used]
+static FORCE_LINK_HTTPS_SERVER: &[unsafe extern "C" fn()] = {
+    use force_link_symbols::*;
+    &[
         js_node_https_create_server,
         js_node_https_server_listen,
         js_node_https_server_close,
@@ -271,6 +298,18 @@ static FORCE_LINK_HTTP_SERVER: &[unsafe extern "C" fn()] = {
         js_node_https_server_set_timeout_method,
         js_node_https_server_ref,
         js_node_https_server_unref,
+    ]
+};
+
+/// `#[used]` anchor table for the `node:http2` surface. Same separation rule
+/// as `FORCE_LINK_HTTPS_SERVER`: HTTP/2's secure create path builds a rustls
+/// configuration, so its symbols must not ride along with the plain http
+/// table.
+#[cfg(not(test))]
+#[used]
+static FORCE_LINK_HTTP2_SERVER: &[unsafe extern "C" fn()] = {
+    use force_link_symbols::*;
+    &[
         js_node_http2_create_secure_server,
         js_node_http2_server_listen,
         js_node_http2_server_close,

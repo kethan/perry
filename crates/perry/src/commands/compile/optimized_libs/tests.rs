@@ -663,7 +663,9 @@ fn codegen_install_symbols_match_the_linked_wrappers() {
             };
             for module in modules {
                 let install = routing.install_symbol(module);
-                let hook = perry_codegen::ext_registry::wrapper_install_hook(&lib_of(module));
+                // The routing's per-module hook (https / http2 have their
+                // own family hooks; the lib-stem hook only covers `http`).
+                let hook = routing.wrapper_install_hook(module);
                 if linked.contains(&lib_of(module)) && hook.is_some() {
                     assert_eq!(
                         install, hook,
@@ -710,7 +712,7 @@ fn codegen_install_symbols_match_the_linked_wrappers() {
     };
     for no_auto in [false, true] {
         assert!(expect(no_auto, true, "http").ends_with("Some(\"js_ext_http_nm_install\")"));
-        assert!(expect(no_auto, true, "node:https").ends_with("Some(\"js_ext_http_nm_install\")"));
+        assert!(expect(no_auto, true, "node:https").ends_with("Some(\"js_ext_https_nm_install\")"));
         assert!(expect(no_auto, false, "http").ends_with("Some(\"js_nm_install_http\")"));
         assert!(expect(no_auto, false, "node:https").ends_with("Some(\"js_nm_install_http\")"));
         for flip in [true, false] {

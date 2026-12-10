@@ -86,8 +86,21 @@ impl NativeRouting {
     /// The install hook of the wrapper serving `module`, if that wrapper has
     /// one. A wrapper's hook registers its export dispatcher and then chains to
     /// the runtime bucket install.
+    ///
+    /// `perry_ext_http`'s https / http2 modules get their own hooks instead
+    /// of the shared `js_ext_http_nm_install`: those hooks publish the
+    /// family's dispatch surface (TLS entry points, see
+    /// `perry-ext-http`'s `server::dispatch_hooks`) into the value-form
+    /// dispatcher before chaining, so a plain `node:http` program — which
+    /// only ever emits the http hook — never takes an address in the TLS
+    /// surfaces.
     pub fn wrapper_install_hook(&self, module: &str) -> Option<&'static str> {
-        crate::ext_registry::wrapper_install_hook(self.wrapper(module)?)
+        let wrapper = self.wrapper(module)?;
+        match (bare(module), wrapper) {
+            ("https", "perry_ext_http") => Some("js_ext_https_nm_install"),
+            ("http2", "perry_ext_http") => Some("js_ext_http2_nm_install"),
+            _ => crate::ext_registry::wrapper_install_hook(wrapper),
+        }
     }
 
     /// The symbol codegen calls where it materializes `module`'s namespace:
@@ -232,6 +245,10 @@ mod tests {
                 NativeProvider::Wrapper("perry_ext_http".into()),
             ),
             (
+                "http2".into(),
+                NativeProvider::Wrapper("perry_ext_http".into()),
+            ),
+            (
                 "net".into(),
                 NativeProvider::Wrapper("perry_ext_net".into()),
             ),
@@ -273,7 +290,11 @@ mod tests {
     fn routed_http_installs_the_wrapper_hook_and_bundled_http_the_bucket() {
         assert_eq!(
             flip_on().install_symbol("node:https"),
-            Some("js_ext_http_nm_install")
+            Some("js_ext_https_nm_install")
+        );
+        assert_eq!(
+            flip_on().install_symbol("node:http2"),
+            Some("js_ext_http2_nm_install")
         );
         assert_eq!(
             flip_off().install_symbol("node:http"),
@@ -377,7 +398,12 @@ mod tests {
         let modules = ["fs", "net", "node:http", "https", "http2", "bun"];
         assert_eq!(
             flip_on().wrapper_install_hooks(modules),
-            vec!["js_ext_http_nm_install", "js_ext_net_nm_install"]
+            vec![
+                "js_ext_http2_nm_install",
+                "js_ext_http_nm_install",
+                "js_ext_https_nm_install",
+                "js_ext_net_nm_install",
+            ]
         );
         assert_eq!(
             flip_off().wrapper_install_hooks(modules),

@@ -27,6 +27,8 @@ mod payload_socket;
 mod payload_tests;
 mod payload_tls;
 mod payload_transport;
+pub use payload_transport::TlsAcceptor;
+pub mod system_tls;
 #[cfg(test)]
 mod test_async_shims;
 use crate::tls::TlsClientConfigData;

@@ -61,25 +61,10 @@ unsafe extern "C" {
     fn js_node_http_server_set_timeout_method(handle: i64, msecs: f64, callback: i64) -> i64;
     fn js_node_http_server_ref(handle: i64) -> i64;
     fn js_node_http_server_unref(handle: i64) -> i64;
-    fn js_node_https_server_close(server_handle: i64, callback: i64);
-    fn js_node_https_server_close_all_connections(handle: i64);
-    fn js_node_https_server_close_idle_connections(handle: i64);
-    fn js_node_https_server_address_json(handle: i64) -> *mut StringHeader;
-    fn js_node_https_server_on(
-        handle: i64,
-        event_name_ptr: *const StringHeader,
-        callback: i64,
-    ) -> f64;
-    fn js_node_https_server_set_timeout_method(handle: i64, msecs: f64, callback: i64) -> i64;
-    fn js_node_https_server_ref(handle: i64) -> i64;
-    fn js_node_https_server_unref(handle: i64) -> i64;
-    fn js_node_http2_server_close(server_handle: i64, callback: i64);
-    fn js_node_http2_server_address_json(handle: i64) -> *mut StringHeader;
-    fn js_node_http2_server_on(
-        handle: i64,
-        event_name_ptr: *const StringHeader,
-        callback: i64,
-    ) -> f64;
+    // The https / HTTP2 entry points are deliberately NOT declared here:
+    // `js_ext_http_server_dispatch_method` reaches them through the
+    // `dispatch_hooks` slots instead, so this shared dispatcher keeps no
+    // static reference into the TLS surfaces (see `dispatch_hooks`).
     /// Runtime-side JSON.parse — converts the JSON-encoded `address()`
     /// payload into the `{ port, address, family }` object Node returns.
     /// Returns the JSValue bits as u64 (NaN-boxed value).
@@ -318,6 +303,15 @@ fn http_server_method_bytes(name: &str) -> Option<&'static [u8]> {
     }
 }
 
+// The https / HTTP2 method surfaces are reached through
+// `crate::server::dispatch_hooks` slots, never by direct call: this
+// dispatcher is linked into every http-family program, and a direct edge
+// into `server::https_server` / `server::http2_server` would anchor the
+// TLS stack in plain `node:http` binaries (see `dispatch_hooks`). The
+// `is_https` / `is_h2` probe can only be true when the matching
+// `createServer` has run, so the slot is always populated by then.
+use crate::server::dispatch_hooks::{https as https_surface, h2 as h2_surface};
+
 /// Dispatch a method on a registered `HttpServer` handle. Method name is a
 /// UTF-8 ptr+len; args are NaN-boxed f64s (the perry-runtime
 /// `js_native_call_method` shape). Returns NaN-boxed undefined for methods
@@ -357,9 +351,9 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
                 let parsed =
                     crate::server::types::parse_listen_values(args.iter().take(8).copied());
                 if is_h2 {
-                    crate::server::http2_server::listen_http2_server(handle, parsed);
+                    (h2_surface().listen)(handle, parsed);
                 } else if is_https {
-                    crate::server::https_server::listen_https_server(handle, parsed);
+                    (https_surface().listen)(handle, parsed);
                 } else {
                     crate::server::server::listen_http_server(handle, parsed);
                 }
@@ -369,9 +363,9 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
             "close" => {
                 let cb = closure_arg(args.first().copied());
                 if is_h2 {
-                    js_node_http2_server_close(handle, cb);
+                    (h2_surface().close)(handle, cb);
                 } else if is_https {
-                    js_node_https_server_close(handle, cb);
+                    (https_surface().close)(handle, cb);
                 } else {
                     js_node_http_server_close(handle, cb);
                 }
@@ -380,9 +374,9 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
             "closeAllConnections" => {
                 if is_h2 {
                     // HTTP/2 close-all is represented by close() in this surface.
-                    js_node_http2_server_close(handle, 0);
+                    (h2_surface().close)(handle, 0);
                 } else if is_https {
-                    js_node_https_server_close_all_connections(handle);
+                    (https_surface().close_all)(handle);
                 } else {
                     js_node_http_server_close_all_connections(handle);
                 }
@@ -392,7 +386,7 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
                 if is_h2 {
                     // No separate idle-connection tracking for HTTP/2 yet.
                 } else if is_https {
-                    js_node_https_server_close_idle_connections(handle);
+                    (https_surface().close_idle)(handle);
                 } else {
                     js_node_http_server_close_idle_connections(handle);
                 }
@@ -400,7 +394,7 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
             }
             "setTicketKeys" => {
                 if is_https {
-                    crate::server::https_server::set_ticket_keys(
+                    (https_surface().set_ticket_keys)(
                         handle,
                         args.first().copied().unwrap_or(undef),
                     );
@@ -412,9 +406,9 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
                 // back a JSON-encoded string (`"null"` when not listening); run
                 // it through JSON.parse so the value the caller sees matches Node.
                 let s = if is_h2 {
-                    js_node_http2_server_address_json(handle)
+                    (h2_surface().address_json)(handle)
                 } else if is_https {
-                    js_node_https_server_address_json(handle)
+                    (https_surface().address_json)(handle)
                 } else {
                     js_node_http_server_address_json(handle)
                 };
@@ -431,9 +425,9 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
                 }
                 let cb = closure_arg(Some(args[1]));
                 if is_h2 {
-                    js_node_http2_server_on(handle, event_ptr, cb);
+                    (h2_surface().on)(handle, event_ptr, cb);
                 } else if is_https {
-                    js_node_https_server_on(handle, event_ptr, cb);
+                    (https_surface().on)(handle, event_ptr, cb);
                 } else {
                     js_node_http_server_on(handle, event_ptr, cb);
                 }
@@ -647,7 +641,7 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
                 if is_h2 {
                     // Timeout storage is not surfaced separately on the HTTP/2 handle yet.
                 } else if is_https {
-                    js_node_https_server_set_timeout_method(handle, msecs, cb);
+                    (https_surface().set_timeout_method)(handle, msecs, cb);
                 } else {
                     js_node_http_server_set_timeout_method(handle, msecs, cb);
                 }
@@ -659,7 +653,7 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
             // (`has_active_h2_clients`), so for h2 we just return the receiver.
             "ref" => {
                 if is_https {
-                    js_node_https_server_ref(handle);
+                    (https_surface().r#ref)(handle);
                 } else if !is_h2 {
                     js_node_http_server_ref(handle);
                 }
@@ -667,7 +661,7 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
             }
             "unref" => {
                 if is_https {
-                    js_node_https_server_unref(handle);
+                    (https_surface().unref)(handle);
                 } else if !is_h2 {
                     js_node_http_server_unref(handle);
                 }
@@ -688,9 +682,9 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
             "@@__perry_wk_asyncDispose" => {
                 if server_is_listening(handle, is_https, is_h2) {
                     if is_h2 {
-                        js_node_http2_server_close(handle, 0);
+                        (h2_surface().close)(handle, 0);
                     } else if is_https {
-                        js_node_https_server_close(handle, 0);
+                        (https_surface().close)(handle, 0);
                     } else {
                         js_node_http_server_close(handle, 0);
                     }
