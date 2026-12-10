@@ -130,9 +130,43 @@ use crate::server::types::{js_promise_run_microtasks, read_string_header, PTR_MA
 /// via `json_stringify` so binary cert data has to fit through a
 /// PEM round-trip — fine since key + cert PEM are both ASCII.
 #[unsafe(no_mangle)]
+/// Publish the https method surface into the shared dispatcher's slot
+/// (`crate::server::dispatch_hooks`) so `js_ext_http_server_dispatch_method`
+/// and the value-form `js_ext_http_native_dispatch` reach this module
+/// through function pointers instead of static call edges. Those edges —
+/// from dispatchers every http program links — were half of why every
+/// `node:http` binary carried the TLS stack. Two callers, both implying
+/// TLS is wanted: `js_node_https_create_server` (only way an
+/// `HttpsServer` handle can exist) and `js_ext_https_nm_install` (the
+/// `node:https` import hook). A program without `node:https` never takes a
+/// single address here and the linker drops this module's TLS world.
+pub(crate) fn register_https_dispatch() {
+    crate::server::dispatch_hooks::register_https(crate::server::dispatch_hooks::HttpsSurface {
+        listen: listen_https_server,
+        close: js_node_https_server_close,
+        close_all: js_node_https_server_close_all_connections,
+        close_idle: js_node_https_server_close_idle_connections,
+        set_ticket_keys,
+        address_json: js_node_https_server_address_json,
+        on: js_node_https_server_on,
+        set_timeout_method: js_node_https_server_set_timeout_method,
+        r#ref: js_node_https_server_ref,
+        unref: js_node_https_server_unref,
+        create: js_node_https_create_server,
+        client_get: crate::js_https_get_overload,
+        client_request: crate::js_https_request_overload,
+        agent_new: crate::js_https_agent_new,
+    });
+}
+
 pub unsafe extern "C" fn js_node_https_create_server(mut opts_f64: f64, mut handler: i64) -> i64 {
     unsafe {
         ensure_gc_scanner_registered();
+        // Publish the https dispatch surface before the handle exists: this
+        // create call is the only way an `HttpsServer` handle can come to
+        // exist, so the shared dispatcher's slot is guaranteed non-empty by
+        // the time any method arrives on one (see `dispatch_hooks`).
+        register_https_dispatch();
 
         if handler == 0 && crate::server::types::js_value_is_closure(opts_f64.to_bits() as i64) != 0
         {
@@ -386,7 +420,7 @@ fn turnloop_https_listen(server_handle: i64, host: &str, port: u16) -> bool {
         host,
         port,
         511,
-        Some(tls_config),
+        Some(perry_ext_net::server_tls_acceptor(tls_config)),
         reuse_port,
         no_delay,
         idle_close_ms,

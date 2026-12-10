@@ -370,7 +370,10 @@ pub(crate) fn listen(
         backlog,
         reuse_port,
         no_delay,
-        tls,
+        // HTTP2-secure carries a concrete rustls config; erase it at the
+        // ext-net boundary so the shared `listen_tcp` keeps no TLS edge for
+        // plain listeners (see `perry_ext_net::server_tls_acceptor`).
+        tls.map(perry_ext_net::server_tls_acceptor),
     )?;
     Ok((listener.get(), bound.port, bound.address))
 }

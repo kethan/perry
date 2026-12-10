@@ -56,6 +56,7 @@ mod bun_server;
 mod client_error;
 mod cluster_bind;
 mod dispatch_ext;
+mod dispatch_hooks;
 mod handle_dispatch;
 mod http2_server;
 mod http2_session_settings;

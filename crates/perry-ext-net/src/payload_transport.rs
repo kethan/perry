@@ -135,7 +135,17 @@ pub(crate) struct DirectTls {
 
 /// A TLS server's handshake configuration. It installs the server session on
 /// each accepted socket, so a plain server reaches no TLS code.
-pub(crate) trait TlsAcceptor {
+///
+/// `pub` (not `pub(crate)`) because the acceptor crosses the crate boundary
+/// already erased: `perry-ext-http`'s shared `turnloop_serve::listen` takes
+/// `Option<Arc<dyn TlsAcceptor>>` so a plain `node:http` / `node:net` listen
+/// carries no `rustls` type and materializes no vtable — the concrete
+/// `ServerTls` (and the rustls/ring world behind it) is built only by
+/// `perry_ext_net::server_tls_acceptor`, which only https / HTTP2-secure
+/// code calls. A concrete `Option<Arc<rustls::ServerConfig>>` parameter here
+/// used to reference that vtable from every listen and keep ~1 MB of TLS in
+/// every server binary.
+pub trait TlsAcceptor {
     fn install(&self, socket: f64) -> Result<(), String>;
 }
 

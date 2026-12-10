@@ -463,6 +463,24 @@ pub(crate) fn call3(callback: i64, arg0: f64, arg1: f64, arg2: f64) {
     }
 }
 
+/// Publish the HTTP/2 method surface into the shared dispatcher's slot
+/// (`crate::server::dispatch_hooks`). Three callers, each implying h2 (and
+/// its rustls configuration) is wanted: both `createServer` variants —
+/// they create the same handle type — and `js_ext_http2_nm_install`, the
+/// `node:http2` import hook. A program that never names `node:http2`
+/// never takes these addresses, so the shared dispatchers keep no static
+/// edge into this module.
+pub(crate) fn register_http2_dispatch() {
+    crate::server::dispatch_hooks::register_http2(crate::server::dispatch_hooks::Http2Surface {
+        listen: listen_http2_server,
+        close: dispatch::js_node_http2_server_close,
+        address_json: dispatch::js_node_http2_server_address_json,
+        on: dispatch::js_node_http2_server_on,
+        create_secure: js_node_http2_create_secure_server,
+        create_plain: js_node_http2_create_server,
+    });
+}
+
 /// `http2.createSecureServer(opts, handler)` — opts carries `{ key, cert }`
 /// PEM strings + the usual handler closure. ALPN advertises both
 /// `h2` and `http/1.1` so non-HTTP/2 clients are still served (matches
@@ -471,6 +489,9 @@ pub(crate) fn call3(callback: i64, arg0: f64, arg1: f64, arg2: f64) {
 pub unsafe extern "C" fn js_node_http2_create_secure_server(opts_f64: f64, handler: i64) -> i64 {
     unsafe {
         ensure_gc_scanner_registered();
+        // Publish the HTTP/2 dispatch surface before the handle exists (see
+        // `crate::server::dispatch_hooks`).
+        register_http2_dispatch();
 
         let (key_pem, cert_pem) = parse_h2_opts(opts_f64);
         let cert_chain = parse_cert_chain(&cert_pem);
@@ -510,6 +531,9 @@ pub unsafe extern "C" fn js_node_http2_create_secure_server(opts_f64: f64, handl
 pub unsafe extern "C" fn js_node_http2_create_server(first_arg: f64, second_arg: f64) -> i64 {
     unsafe {
         ensure_gc_scanner_registered();
+        // Plaintext h2c creates the same handle type, so it publishes the
+        // dispatch surface too (see `crate::server::dispatch_hooks`).
+        register_http2_dispatch();
         let first_bits = first_arg.to_bits();
         let second_bits = second_arg.to_bits();
         let handler = if js_value_is_closure(first_bits as i64) != 0 {
